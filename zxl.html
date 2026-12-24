@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>郑欣兰的屁力大冒险</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#1b2433;font-family:sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+#stage{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(100vw,177.78vh);aspect-ratio:16/9}
+/* 手机竖着拿时自动转成横屏 */
+@media(orientation:portrait){#stage{width:min(100vh,177.78vw);transform:translate(-50%,-50%) rotate(90deg)}}
+canvas{width:100%;height:100%;image-rendering:pixelated}
+button{position:absolute;border:2px solid #fff;background:#0006;color:#fff;font-size:18px;border-radius:12px;touch-action:none;-webkit-touch-callout:none}
+.pad{bottom:3%;width:11%;height:17%}
+#two{right:2%;top:3%;padding:6px 10px;font-size:14px}
+</style>
+</head>
+<body>
+<div id="stage">
+<canvas id="cv" width="800" height="450"></canvas>
+<button class="pad" data-k="a" style="left:2%">◀</button>
+<button class="pad" data-k="d" style="left:15%">▶</button>
+<button class="pad p2" data-k="arrowleft" style="right:15%" hidden>◀</button>
+<button class="pad p2" data-k="arrowright" style="right:2%" hidden>▶</button>
+<button id="two">双人模式</button>
+</div>
+<script>
+const c=document.getElementById("cv").getContext("2d");
+// 平台：[x, y, 宽]。第一个是起点（祭台在上面），最后一个放图腾
+const LEVELS=[
+ [[0,400,200],[280,350,130],[480,290,130],[660,220,140]],
+ [[0,400,160],[230,330,100],[400,250,90],[210,170,100],[420,100,90],[640,140,160]],
+ [[0,400,130],[210,370,70],[370,310,60],[530,370,70],[690,300,110],[540,200,70],[340,140,80],[120,110,100]]
+];
+let lv=0,players,totem,puffs=[],potato=[],score=0,msg="",msgT=0,two=false;
+const keys={};
+function say(t){msg=t;msgT=150}
+function hero(name,left,right,color,x){return{name,left,right,color,x,y:400,vx:0,vy:0,dir:1,power:0,ground:true}}
+function load(){
+  const L=LEVELS[lv],end=L[L.length-1];
+  players=[hero("郑欣兰","a","d","#e0484d",110)];
+  if(two)players.push(hero("搭档","arrowleft","arrowright","#3d8bfd",150));
+  totem={x:end[0]+end[2]/2,y:end[1],by:null};
+  potato=L.slice(1,-1).map(p=>({x:p[0]+p[2]/2,y:p[1]-45}));
+  say("第"+(lv+1)+"关：拿到金地瓜图腾，背回祭台！");
+}
+function resetTotem(){const e=LEVELS[lv].at(-1);totem={x:e[0]+e[2]/2,y:e[1],by:null}}
+function update(){
+  const L=LEVELS[lv];
+  for(const p of players){
+    const l=keys[p.left],r=keys[p.right];
+    if(p.ground){
+      if(l||r){p.dir=l?-1:1;p.power=Math.min(1,p.power+.02)}
+      else if(p.power){ // 松手：放屁起飞
+        const k=totem.by===p?.92:1;
+        p.vy=-(5+7*p.power)*k;p.vx=p.dir*(2+3*p.power)*k;
+        for(let i=0;i<12;i++)puffs.push({x:p.x-p.dir*12,y:p.y-12,vx:-p.dir*Math.random()*3,vy:Math.random()*2,life:35});
+        p.power=0;p.ground=false;
+      }
+    }else{
+      const old=p.y;
+      p.vy+=.45;p.x+=p.vx;p.y+=p.vy;
+      if(p.x<12||p.x>788){p.vx=-p.vx;p.x=Math.max(12,Math.min(788,p.x))}
+      for(const[x,y,w]of L)if(p.vy>0&&old<=y&&p.y>=y&&p.x>x-8&&p.x<x+w+8){p.y=y;p.vx=p.vy=0;p.ground=true}
+      if(p.y>470){
+        if(totem.by===p){resetTotem();say("图腾掉下去了，飞回原位啦")}
+        Object.assign(p,{x:110,y:400,vx:0,vy:0,ground:true,power:0});
+      }
+    }
+    if(!totem.by&&Math.hypot(p.x-totem.x,p.y-totem.y)<30){totem.by=p;say(p.name+"拿到图腾了！快回祭台")}
+    potato=potato.filter(q=>{const hit=Math.hypot(p.x-q.x,p.y-18-q.y)<28;if(hit)score++;return !hit});
+    if(totem.by===p&&p.ground&&p.y===400&&p.x<90){
+      lv=(lv+1)%LEVELS.length;const done=lv===0;load();
+      if(done){say("通关啦！郑欣兰是屁王！地瓜 "+score);score=0}
+      return;
+    }
+  }
+  puffs=puffs.filter(f=>(f.x+=f.vx,f.y+=f.vy,--f.life>0));
+}
+function box(x,y,w,h,col){c.fillStyle=col;c.fillRect(x,y,w,h)}
+function text(t,x,y,size=16,col="#fff"){c.font="bold "+size+"px sans-serif";c.textAlign="center";c.fillStyle=col;c.fillText(t,x,y)}
+function idol(x,y){box(x-9,y-26,18,26,"#ffd23f");box(x-13,y-32,26,8,"#ffb000");box(x-5,y-19,3,3,"#543");box(x+3,y-19,3,3,"#543")}
+function draw(){
+  box(0,0,800,450,"#8fd3f4");box(0,300,800,150,"#6ab7a8");box(0,430,800,20,"#2f6f9f");
+  for(const[x,y,w]of LEVELS[lv]){box(x,y,w,18,"#8a5a34");box(x,y,w,7,"#5cb848")}
+  box(25,386,50,14,"#999");text("祭台",50,418,14);
+  for(const q of potato){box(q.x-10,q.y-6,20,12,"#b4572e");box(q.x-6,q.y-10,6,4,"#4c9a2a")}
+  for(const f of puffs){c.globalAlpha=f.life/35;box(f.x-6,f.y-6,12,12,"#d8e86a")}
+  c.globalAlpha=1;
+  if(!totem.by)idol(totem.x,totem.y);
+  for(const p of players){
+    const x=p.x,y=p.y,s=p.power*6;
+    box(x-9,y-8,6,8,"#333");box(x+3,y-8,6,8,"#333");
+    box(x-11-s/2,y-24+s,22+s,16-s,p.color);
+    box(x-10,y-42+s,20,18,"#ffd9bd");
+    box(x-12,y-46+s,24,8,"#2b1c18");box(x-p.dir*14-4,y-40+s,8,18,"#2b1c18");
+    box(x+p.dir*5-2,y-34+s,3,4,"#222");
+    text(p.name,x,y-52+s,12,"#123");
+    if(totem.by===p)idol(x,y-62+s);
+    if(p.power){box(x-20,y+22,40,6,"#0005");box(x-20,y+22,40*p.power,6,"#ffd23f");text(p.dir<0?"◀":"▶",x+p.dir*26,y-18,18)}
+  }
+  text("第"+(lv+1)+"关　地瓜 "+score,90,30,18,"#123");
+  if(msgT>0){msgT--;text(msg,400,60,22,"#123")}
+}
+addEventListener("keydown",e=>{keys[e.key.toLowerCase()]=true;if(e.key.startsWith("Arrow"))e.preventDefault()});
+addEventListener("keyup",e=>keys[e.key.toLowerCase()]=false);
+for(const b of document.querySelectorAll(".pad")){
+  b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);keys[b.dataset.k]=true};
+  b.onpointerup=b.onpointercancel=b.onlostpointercapture=()=>keys[b.dataset.k]=false;
+}
+document.getElementById("two").onclick=e=>{
+  two=!two;e.target.textContent=two?"单人模式":"双人模式";e.target.blur();
+  document.querySelectorAll(".p2").forEach(b=>b.hidden=!two);load();
+};
+load();
+let last=performance.now(),acc=0;
+requestAnimationFrame(function loop(now){
+  acc+=Math.min(100,now-last);last=now;
+  while(acc>=16.6){update();acc-=16.6}
+  draw();requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
