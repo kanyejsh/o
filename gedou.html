@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>欣兰格斗场</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#110d20;font-family:sans-serif;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#stage{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(100vw,177.78vh);aspect-ratio:16/9}
+@media(orientation:portrait){#stage{width:min(100vh,177.78vw);transform:translate(-50%,-50%) rotate(90deg)}}
+canvas{width:100%;height:100%;display:block}
+#pad button{position:absolute;width:10%;height:16%;border-radius:50%;border:2px solid #fff9;background:#0005;color:#fff;font-weight:bold;font-size:15px;touch-action:none}
+#net{position:absolute;left:1%;top:1%;width:27%;color:#fff;font-size:12px}
+#net button,#net input{font-size:13px;padding:4px 6px;margin:0 2px 3px 0;width:auto}
+#net input{width:4.5em;user-select:text;-webkit-user-select:text}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="cv" width="960" height="540"></canvas>
+<div id="pad" hidden>
+<button data-k="a" style="left:2%;bottom:4%">◀</button><button data-k="d" style="left:14%;bottom:4%">▶</button><button data-k="w" style="right:8%;bottom:21%">跳</button><button data-k="s" style="left:26%;bottom:4%">防</button>
+<button data-k="j" style="right:26%;bottom:4%">拳</button><button data-k="k" style="right:14%;bottom:4%">腿</button><button data-k="l" style="right:2%;bottom:4%;border-color:#ffd23f">大招</button>
+</div>
+<div id="net"><button id="mk">创建房间</button><br><input id="code" inputmode="numeric" placeholder="房间号"><button id="join">加入</button><div id="info">不联机则和电脑打</div></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const cv=document.getElementById("cv"),c=cv.getContext("2d"),pad=document.getElementById("pad");
+const CH=[
+ {n:"郑欣兰",col:"#e5484d",hair:"#2b1c18",style:0,spd:5,pow:1,skill:"雪花飞弹",tip:"远距离发射冰花"},
+ {n:"杨丽",col:"#2f9e8f",hair:"#4a2c6d",style:1,spd:6,pow:.9,skill:"旋风突进",tip:"高速冲撞对手"},
+ {n:"刘若若",col:"#e89b1c",hair:"#8a4b2a",style:2,spd:4.3,pow:1.2,skill:"星落震地",tip:"地面冲击波，跳起可躲"}];
+const FLOOR=440,keys={},hit={};
+let state="pick",me,foe,shots,fx,shake,stop,timer,msg,msgT,wins,ac,pick=0,level=1;
+function beep(f,d=.08,type="square"){
+  try{ac=ac||new AudioContext();const o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.value=f;g.gain.setValueAtTime(.08,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+d)}catch(e){}
+}
+const mk=(i,x,dir,bot)=>({...CH[i],x,y:FLOOR,vx:0,vy:0,dir,bot,hp:100,mp:30,act:"",t:0,hurt:0,guard:false,think:0,plan:{},walk:0});
+// 联机：房主负责计算画面，加入者只发送按键
+const $=id=>document.getElementById(id),PRE="xinlan-gedou-";
+let peer,conn,role=null,rkeys={},myPick=null,hisPick=null,sent="",tick=0;
+const info=t=>$("info").textContent=t,send=d=>{if(conn&&conn.open)conn.send(d)};
+function leave(t){role=null;conn=null;if(peer)peer.destroy();peer=null;state="pick";myPick=hisPick=null;rkeys={};info(t)}
+function link(cn){
+  conn=cn;
+  cn.on("open",()=>info("已连上！两人各点一个角色"));
+  cn.on("close",()=>leave("对方已离开"));
+  cn.on("data",d=>{
+    if(role==="host"){
+      if(d.keys)rkeys=d.keys;
+      if(d.pick!==undefined){hisPick=d.pick;begin()}
+      if(d.back&&state==="end")toPick();
+    }else if(d.s){({state,me,foe,shots,fx,shake,timer,msg,msgT,wins}=d.s)}
+  });
+}
+function open(id,ready){
+  if(!window.Peer)return info("联机组件没加载出来，请检查网络");
+  if(peer)peer.destroy();
+  peer=id?new Peer(id):new Peer();
+  peer.on("open",ready);
+  peer.on("error",()=>leave("连接失败，请重试或换个房间号"));
+}
+$("mk").onclick=()=>{
+  const n=String(1000+Math.random()*9000|0);role=null;conn=null;myPick=hisPick=null;info("创建中…");
+  open(PRE+n,()=>{role="host";info("房间号 "+n+"，发给朋友");peer.on("connection",cn=>{if(conn)return cn.close();link(cn)})});
+};
+$("join").onclick=()=>{
+  const n=$("code").value.trim();if(!n)return info("先输入房间号");
+  myPick=hisPick=null;info("连接中…");
+  open(null,()=>{role="guest";link(peer.connect(PRE+n,{serialization:"json"}))});
+};
+function begin(){if(myPick===null||hisPick===null)return;me={i:myPick};foe={i:hisPick};wins=[0,0];myPick=hisPick=null;round()}
+function toPick(){state="pick";info("再选一次角色");send({s:{state,me,foe,shots,fx,shake,timer,msg,msgT,wins}})}
+function sync(){
+  if(role==="host"&&state!=="pick"&&++tick%2===0)send({s:{state,me,foe,shots,fx,shake,timer,msg,msgT,wins}});
+  if(role==="guest"){const k=JSON.stringify(keys);if(k!==sent){sent=k;send({keys})}}
+}
+function round(){
+  const a=me.i,b=foe.i;
+  me={...mk(a,260,1),i:a};foe={...mk(b,700,-1,!role),i:b};
+  shots=[];fx=[];shake=stop=0;timer=60*60;state="ready";msg="第 "+(wins[0]+wins[1]+1)+" 回合";msgT=90;
+}
+function start(i){
+  const others=[0,1,2].filter(n=>n!==i),j=others[Math.random()*2|0];
+  me={i};foe={i:j};wins=[0,0];round();
+}
+function attack(p,type){
+  if(p.act||p.hurt)return;
+  if(type==="sp"){if(p.mp<50)return;p.mp-=50;msg=p.skill+"！";msgT=45;beep(220,.3,"sawtooth")}
+  else beep(type==="punch"?420:300);
+  p.act=type;p.t=0;p.done=false;
+}
+function damage(a,b,d,push){
+  if(b.hp<=0)return;
+  const blocked=b.guard&&b.dir===-Math.sign(b.x-a.x||1);
+  d*=a.pow*(blocked?.15:1)*(a.bot?[.6,1,1.25][level]:1);
+  b.hp=Math.max(0,b.hp-d);a.mp=Math.min(100,a.mp+d*1.6);b.mp=Math.min(100,b.mp+d);
+  b.x+=Math.sign(b.x-a.x||a.dir)*(blocked?push/3:push);
+  if(!blocked){b.hurt=16;b.act="";shake=d>9?14:6;stop=d>9?8:4}
+  beep(blocked?700:120,.1);
+  for(let i=0;i<(blocked?5:14);i++)fx.push({x:b.x,y:b.y-70,vx:Math.random()*10-5,vy:Math.random()*10-6,life:22,col:blocked?"#9fd8ff":"#ffe14d"});
+}
+function ai(p,o){
+  if(--p.think>0)return p.plan;
+  p.think=[30,18,10][level];
+  const d=Math.abs(o.x-p.x),r=Math.random(),k={},to=o.x<p.x?"a":"d",away=to==="a"?"d":"a";
+  if(o.act&&d<140&&r<[.15,.4,.65][level])k.s=1;
+  else if(shots.some(s=>s.owner===o&&Math.abs(s.x-p.x)<170))k.w=1;
+  else if(p.mp>=50&&(p.style===1?d<320:d>150)&&r<.5)k.l=1;
+  else if(d>110){k[to]=1;if(r<.08)k.w=1}
+  else if(r<.4)k.j=1;else if(r<.65)k.k=1;else if(r<.8)k[away]=1;
+  return p.plan=k;
+}
+function step(p,o,k){
+  if(p.hurt)p.hurt--;
+  if(!p.act&&!p.hurt)p.dir=o.x>p.x?1:-1;
+  p.guard=!!k.s&&p.y===FLOOR&&!p.act&&!p.hurt;
+  p.vx=0;
+  if(!p.hurt&&!p.guard&&p.act!=="sp"){
+    p.vx=((k.d?1:0)-(k.a?1:0))*p.spd;
+    if(k.w&&p.y===FLOOR){p.vy=-16;beep(500,.05,"sine")}
+    if(k.j)attack(p,"punch");if(k.k)attack(p,"kick");if(k.l)attack(p,"sp");
+  }
+  if(p.act){
+    p.t++;
+    const d=Math.abs(o.x-p.x),front=(o.x-p.x)*p.dir>-20,level_=Math.abs(o.y-p.y)<90;
+    if(p.act==="punch"){if(p.t===7&&front&&d<95&&level_)damage(p,o,6,20);if(p.t>18)p.act=""}
+    else if(p.act==="kick"){if(p.t===14&&front&&d<120&&level_)damage(p,o,11,45);if(p.t>32)p.act=""}
+    else{
+      if(p.style===0&&p.t===15)shots.push({x:p.x+p.dir*40,y:p.y-70,v:p.dir*10,owner:p,wave:false});
+      if(p.style===1&&p.t>10){p.vx=p.dir*15;if(!p.done&&d<70&&level_){p.done=true;damage(p,o,22,90)}}
+      if(p.style===2&&p.t===22){shake=16;for(const v of[-8,8])shots.push({x:p.x,y:FLOOR-15,v,owner:p,wave:true})}
+      if(p.t>(p.style===1?32:40))p.act="";
+    }
+  }
+  p.vy+=.8;p.y=Math.min(FLOOR,p.y+p.vy);if(p.y===FLOOR)p.vy=0;
+  p.x=Math.max(40,Math.min(920,p.x+p.vx));
+  p.walk+=p.vx&&p.y===FLOOR?.25:0;
+  p.mp=Math.min(100,p.mp+.05);
+}
+function update(){
+  if(role==="guest"||state==="pick"||state==="end")return;
+  if(msgT>0)msgT--;
+  fx=fx.filter(f=>(f.x+=f.vx,f.y+=f.vy,f.vy+=.4,--f.life>0));
+  if(state==="ready"){if(!msgT){state="fight";msg="开打！";msgT=40}return}
+  if(state==="ko"){
+    if(!msgT){
+      if(Math.max(...wins)>=2){state="end";send({s:{state,me,foe,shots,fx,shake,timer,msg,msgT,wins}})}else round();
+    }
+    return;
+  }
+  if(stop>0){stop--;return}
+  step(me,foe,keys);step(foe,me,role?rkeys:ai(foe,me));
+  const gap=foe.x-me.x;
+  if(Math.abs(gap)<50&&Math.abs(foe.y-me.y)<80){const s=(50-Math.abs(gap))/2*(Math.sign(gap)||1);me.x-=s;foe.x+=s}
+  shots=shots.filter(s=>{
+    s.x+=s.v;const o=s.owner===me?foe:me;
+    if(Math.abs(s.x-o.x)<35&&(s.wave?o.y>FLOOR-30:Math.abs(o.y-70-s.y)<60)){damage(s.owner,o,s.wave?20:18,50);return false}
+    return s.x>-40&&s.x<1000;
+  });
+  if(--timer<=0||me.hp<=0||foe.hp<=0){
+    const w=me.hp===foe.hp?-1:me.hp>foe.hp?0:1;
+    if(w>=0)wins[w]++;
+    msg=w<0?"平局":(me.hp<=0||foe.hp<=0?"K.O. ":"时间到 ")+[me,foe][w].n+"胜";msgT=130;state="ko";beep(90,.6,"sawtooth");
+  }
+}
+function box(x,y,w,h,col){c.fillStyle=col;c.fillRect(x,y,w,h)}
+function text(t,x,y,size,col="#fff",al="center"){c.font="900 "+size+"px sans-serif";c.textAlign=al;c.lineWidth=size/6;c.strokeStyle="#1a1030";c.strokeText(t,x,y);c.fillStyle=col;c.fillText(t,x,y)}
+function dot(x,y,r,col){c.fillStyle=col;c.beginPath();c.arc(x,y,r,0,7);c.fill()}
+function limb(x1,y1,x2,y2,col,w=13){c.strokeStyle=col;c.lineWidth=w;c.lineCap="round";c.beginPath();c.moveTo(x1,y1);c.lineTo(x2,y2);c.stroke()}
+function fighter(p,x,y,s=1){
+  c.save();c.translate(x,y);c.scale((p.dir||1)*s,s);
+  if(p.y===FLOOR||s!==1)dot(0,0,0,"#000"),box(-32,-3,64,7,"#0005");
+  if(p.hurt)c.rotate(-.2);
+  const run=Math.sin(p.walk||0)*20,breath=Math.sin(Date.now()/250)*2,a=p.act,t=p.t;
+  const kick=a==="kick"&&t>9&&t<24,punch=a==="punch"&&t>3&&t<14,cast=a==="sp";
+  const skin="#ffd9bd",hy=-108+breath;
+  if(p.style===0)limb(-16,hy,-30,hy+48,p.hair,12);
+  if(p.style===1){dot(-16,hy-18,13,p.hair);dot(16,hy-18,13,p.hair)}
+  if(p.style===2)box(-28,hy-12,56,52,p.hair);
+  limb(-8,-48,-18-run,-6,"#2d2a44");
+  limb(8,-48,kick?62:18+run,kick?-58:-6,"#2d2a44");
+  limb(-10,-78,cast?30:-24,cast?-78:-52+breath,skin,11);
+  c.fillStyle=p.col;c.beginPath();c.moveTo(-15,-88);c.lineTo(15,-88);c.lineTo(24,-42);c.lineTo(-24,-42);c.fill();
+  box(-18,-58,36,7,"#fff");
+  limb(10,-78,punch?62:cast?48:p.guard?24:26,punch?-80:cast?-74:p.guard?-104:-64+breath,skin,11);
+  dot(0,hy,25,skin);
+  c.fillStyle=p.hair;c.beginPath();c.arc(0,hy-3,27,Math.PI*.9,Math.PI*2.05);c.fill();
+  if(p.hurt){limb(8,hy-2,16,hy+4,"#222",3)}else{dot(12,hy,3.5,"#222");dot(13,hy-1,1,"#fff")}
+  dot(12,hy+10,4,"#ff9d9d");
+  if(p.guard){c.strokeStyle="#9fd8ff";c.lineWidth=5;c.beginPath();c.arc(12,-70,60,-1.1,1.1);c.stroke()}
+  if(cast&&p.style===1&&t>10)for(let i=0;i<3;i++)box(-70-i*22,-90+i*20,44,5,"#bff");
+  c.restore();
+}
+function bar(p,x,flip,w){
+  const draw=(v,y,h,col)=>{box(x,y,360,h,"#0008");box(flip?x+360*(1-v):x,y,360*v,h,col)};
+  draw(p.hp/100,24,22,p.hp>30?"#4ade80":"#f87171");draw(p.mp/100,52,9,p.mp>=50?"#ffd23f":"#60a5fa");
+  text(p.n+"  "+"★".repeat(w),flip?x+360:x,86,20,"#fff",flip?"right":"left");
+}
+const DIFF=["简单","普通","困难"];
+function draw(){
+  pad.hidden=state==="pick"||state==="end";$("net").hidden=state!=="pick";
+  c.save();
+  const g=c.createLinearGradient(0,0,0,540);g.addColorStop(0,"#1c1448");g.addColorStop(1,"#c2577a");box(0,0,960,540,g);
+  dot(780,110,46,"#ffeec2");
+  for(let i=0;i<14;i++){const h=90+(i*53%110);box(i*72,FLOOR-h,60,h,"#2a1d4a");for(let j=0;j<h-20;j+=26)box(i*72+12+(j%3)*12,FLOOR-h+10+j,8,10,"#ffcf6b88")}
+  box(0,FLOOR,960,100,"#5b3b56");for(let i=0;i<960;i+=80)box(i,FLOOR,3,100,"#432a42");box(0,FLOOR,960,6,"#e8a0a0");
+  if(state==="pick"){
+    text("欣兰格斗场",480,70,52,"#ffd23f");text("点一个角色开打",480,108,20);
+    CH.forEach((p,i)=>{
+      const x=200+i*280;box(x-110,135,220,290,"#0007");
+      fighter({...p,y:FLOOR,dir:1},x,300,1.2);
+      text(p.n,x,345,28,p.col);text(p.skill,x,378,20,"#ffd23f");text(p.tip,x,406,15);
+    });
+    box(380,455,200,50,"#0009");text("难度："+DIFF[level]+" ⇄",480,488,22);
+  }else{
+    if(shake>0){c.translate(Math.random()*shake-shake/2,Math.random()*shake-shake/2);shake*=.85;if(shake<1)shake=0}
+    fighter(foe,foe.x,foe.y);fighter(me,me.x,me.y);
+    for(const s of shots){
+      if(s.wave)text("★",s.x,s.y+12,44,"#ffd23f");
+      else{dot(s.x,s.y,20,"#9fe8ff88");text("❄",s.x,s.y+12,34)}
+    }
+    for(const f of fx)box(f.x,f.y,7,7,f.col);
+    bar(me,30,false,wins[0]);bar(foe,570,true,wins[1]);
+    text(Math.ceil(timer/60),480,54,38);
+    if(msgT)text(msg,480,200,state==="fight"?34:54,"#ffd23f");
+    if(state==="end"){box(0,0,960,540,"#000a");text((wins[0]>wins[1]?me:foe).n+" 胜利！",480,240,56,"#ffd23f");text("点屏幕返回选人",480,310,24)}
+  }
+  c.restore();
+}
+cv.onpointerdown=e=>{
+  // offsetX/Y 在旋转后的画面上依然准确
+  const x=e.offsetX/cv.clientWidth*960,y=e.offsetY/cv.clientHeight*540;
+  if(state==="end"){if(role==="guest")send({back:1});else if(role)toPick();else state="pick";return}
+  if(state!=="pick")return;
+  if(y>455&&y<505&&x>380&&x<580){level=(level+1)%3;return}
+  if(y>135&&y<425){const i=[200,480,760].findIndex(m=>Math.abs(x-m)<110);if(i<0)return;
+    if(!role)return start(i);
+    if(!conn||!conn.open)return info("等朋友加入后再选角色");
+    info("已选 "+CH[i].n+"，等对方");
+    if(role==="host"){myPick=i;begin()}else send({pick:i});
+  }
+};
+for(const b of pad.children){
+  b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);keys[b.dataset.k]=true};
+  b.onpointerup=b.onpointercancel=b.onlostpointercapture=()=>keys[b.dataset.k]=false;
+}
+addEventListener("keydown",e=>keys[e.key.toLowerCase()]=true);
+addEventListener("keyup",e=>keys[e.key.toLowerCase()]=false);
+let last=performance.now(),acc=0;
+requestAnimationFrame(function loop(now){
+  acc+=Math.min(100,now-last);last=now;
+  while(acc>=16.6){update();sync();acc-=16.6}
+  draw();requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
